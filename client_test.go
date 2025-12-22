@@ -499,15 +499,17 @@ func TestDoWithMultipleUnauthorizedFailures(t *testing.T) {
 }
 
 // TestClient_JwtFieldInAuthFile tests that the Jwt field can be read from auth_file JSON
-// This is the key requirement from AUTH-FILE-JWT-CACHING-SOLUTION.md
+// This validates that JWT from auth_file will cause RefreshJwt() to be skipped
 func TestClient_JwtFieldInAuthFile(t *testing.T) {
-	authFileContent := `{
+	const testJwt = "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEyMyIsInR5cCI6IkpXVCJ9.test.token"
+
+	authFileContent := fmt.Sprintf(`{
 		"client_id": "test-client-id@123456.iam.panserviceaccount.com",
 		"client_secret": "test-secret-key",
 		"scope": "tsg_id:123456",
 		"host": "api.sase.paloaltonetworks.com",
-		"jwt": "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEyMyIsInR5cCI6IkpXVCJ9.test.token"
-	}`
+		"jwt": "%s"
+	}`, testJwt)
 
 	tmpfile, err := os.CreateTemp("", "scm-auth-test-*.json")
 	if err != nil {
@@ -530,13 +532,20 @@ func TestClient_JwtFieldInAuthFile(t *testing.T) {
 		t.Fatalf("Failed to setup client: %v", err)
 	}
 
-	expectedJwt := "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEyMyIsInR5cCI6IkpXVCJ9.test.token"
-	if client.Jwt != expectedJwt {
-		t.Errorf("JWT mismatch: got %q, want %q", client.Jwt, expectedJwt)
+	// Verify JWT was loaded from auth_file
+	if client.Jwt != testJwt {
+		t.Errorf("JWT mismatch: got %q, want %q", client.Jwt, testJwt)
 	}
 
+	// Verify other fields were also loaded
 	if client.ClientId != "test-client-id@123456.iam.panserviceaccount.com" {
 		t.Errorf("ClientId mismatch: got %q", client.ClientId)
+	}
+
+	// This demonstrates the key behavior: when JWT is not empty, RefreshJwt() will be skipped
+	// in provider code that checks: if setupClient.Jwt == "" { RefreshJwt() }
+	if client.Jwt == "" {
+		t.Error("JWT should not be empty - this would cause RefreshJwt() to be called unnecessarily")
 	}
 }
 
@@ -575,17 +584,20 @@ func TestClient_AuthFileWithoutJwt(t *testing.T) {
 	}
 }
 
-// TestClient_JwtFromAuthFileSkipsRefresh validates that JWT presence skips refresh
-func TestClient_JwtFromAuthFileSkipsRefresh(t *testing.T) {
-	authFileContent := `{
-		"client_id": "test-client-id@123456.iam.panserviceaccount.com",
-		"client_secret": "test-secret-key",
-		"scope": "tsg_id:123456",
-		"host": "api.sase.paloaltonetworks.com",
-		"jwt": "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEyMyIsInR5cCI6IkpXVCJ9.cached.token"
-	}`
+// TestClient_SetupMultipleTimes tests that calling Setup() multiple times
+// preserves the JWT from the first call (consistent with other field behavior)
+func TestClient_SetupMultipleTimes(t *testing.T) {
+	const testJwt = "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEyMyIsInR5cCI6IkpXVCJ9.first.token"
 
-	tmpfile, err := os.CreateTemp("", "scm-auth-skip-refresh-*.json")
+	authFileContent := fmt.Sprintf(`{
+		"client_id": "test-client-id",
+		"client_secret": "test-secret",
+		"scope": "test-scope",
+		"host": "test-host",
+		"jwt": "%s"
+	}`, testJwt)
+
+	tmpfile, err := os.CreateTemp("", "scm-auth-multi-*.json")
 	if err != nil {
 		t.Fatalf("Failed to create temporary auth file: %v", err)
 	}
@@ -602,17 +614,27 @@ func TestClient_JwtFromAuthFileSkipsRefresh(t *testing.T) {
 		AuthFile: tmpfile.Name(),
 	}
 
+	// First Setup() call - should load JWT from file
 	if err = client.Setup(); err != nil {
-		t.Fatalf("Failed to setup client: %v", err)
+		t.Fatalf("First Setup() failed: %v", err)
 	}
 
-	expectedJwt := "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEyMyIsInR5cCI6IkpXVCJ9.cached.token"
-	if client.Jwt != expectedJwt {
-		t.Errorf("JWT mismatch: got %q, want %q", client.Jwt, expectedJwt)
+	if client.Jwt != testJwt {
+		t.Errorf("First Setup(): JWT mismatch: got %q, want %q", client.Jwt, testJwt)
 	}
 
-	// This demonstrates the key behavior: when JWT is present, RefreshJwt() is skipped
+	// Second Setup() call - JWT should remain unchanged (Setup() doesn't overwrite existing values)
+	// This matches the behavior of other fields like ClientId, ClientSecret, etc.
+	if err = client.Setup(); err != nil {
+		t.Fatalf("Second Setup() failed: %v", err)
+	}
+
+	if client.Jwt != testJwt {
+		t.Errorf("Second Setup(): JWT mismatch: got %q, want %q", client.Jwt, testJwt)
+	}
+
+	// JWT is set, so RefreshJwt() would be skipped on both calls
 	if client.Jwt == "" {
-		t.Error("JWT should not be empty")
+		t.Error("JWT should remain set after multiple Setup() calls")
 	}
 }
