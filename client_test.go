@@ -557,3 +557,121 @@ func TestDoWith400Response(t *testing.T) {
 		t.Fatalf("Status code is %d not %d", e2.StatusCode, http.StatusBadRequest)
 	}
 }
+
+// TestClient_JwtFieldInAuthFile verifies that JWT can be read from auth_file JSON
+func TestClient_JwtFieldInAuthFile(t *testing.T) {
+	const testJwt = "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEyMyIsInR5cCI6IkpXVCJ9.test.token"
+
+	authFileContent := []byte(fmt.Sprintf(`{
+		"host": "test.host",
+		"client_id": "test_client_id",
+		"client_secret": "test_secret",
+		"scope": "test:scope",
+		"jwt": "%s"
+	}`, testJwt))
+
+	c := Client{
+		testData: []*http.Response{{
+			StatusCode: http.StatusOK,
+		}},
+		AuthFile:        "testfile.json",
+		authFileContent: authFileContent,
+	}
+
+	if err := c.Setup(); err != nil {
+		t.Fatalf("Setup() failed: %s", err)
+	}
+
+	// Verify JWT was loaded from auth file
+	if c.Jwt != testJwt {
+		t.Errorf("JWT = %q, want %q", c.Jwt, testJwt)
+	}
+
+	// Verify other fields were also loaded correctly
+	if c.Host != "test.host" {
+		t.Errorf("Host = %q, want %q", c.Host, "test.host")
+	}
+	if c.ClientId != "test_client_id" {
+		t.Errorf("ClientId = %q, want %q", c.ClientId, "test_client_id")
+	}
+
+	// Verify JWT is not empty (which would trigger RefreshJwt in provider)
+	if c.Jwt == "" {
+		t.Error("JWT should not be empty after loading from auth_file")
+	}
+}
+
+// TestClient_AuthFileWithoutJwt verifies backward compatibility when JWT is not in auth_file
+func TestClient_AuthFileWithoutJwt(t *testing.T) {
+	authFileContent := []byte(`{
+		"host": "test.host",
+		"client_id": "test_client_id",
+		"client_secret": "test_secret",
+		"scope": "test:scope"
+	}`)
+
+	c := Client{
+		testData: []*http.Response{{
+			StatusCode: http.StatusOK,
+		}},
+		AuthFile:        "testfile.json",
+		authFileContent: authFileContent,
+	}
+
+	if err := c.Setup(); err != nil {
+		t.Fatalf("Setup() failed: %s", err)
+	}
+
+	// Verify JWT is empty (auth file didn't have it)
+	if c.Jwt != "" {
+		t.Errorf("JWT = %q, want empty string", c.Jwt)
+	}
+
+	// Verify other fields were loaded correctly
+	if c.Host != "test.host" {
+		t.Errorf("Host = %q, want %q", c.Host, "test.host")
+	}
+	if c.ClientId != "test_client_id" {
+		t.Errorf("ClientId = %q, want %q", c.ClientId, "test_client_id")
+	}
+}
+
+// TestClient_SetupMultipleTimes verifies that calling Setup() multiple times
+// preserves the JWT from auth_file (matches behavior of other fields)
+func TestClient_SetupMultipleTimes(t *testing.T) {
+	const testJwt = "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEyMyIsInR5cCI6IkpXVCJ9.test.token"
+
+	authFileContent := []byte(fmt.Sprintf(`{
+		"host": "test.host",
+		"client_id": "test_client_id",
+		"client_secret": "test_secret",
+		"scope": "test:scope",
+		"jwt": "%s"
+	}`, testJwt))
+
+	c := Client{
+		testData: []*http.Response{{
+			StatusCode: http.StatusOK,
+		}},
+		AuthFile:        "testfile.json",
+		authFileContent: authFileContent,
+	}
+
+	// First Setup() call
+	if err := c.Setup(); err != nil {
+		t.Fatalf("First Setup() failed: %s", err)
+	}
+
+	if c.Jwt != testJwt {
+		t.Errorf("After first Setup(): JWT = %q, want %q", c.Jwt, testJwt)
+	}
+
+	// Second Setup() call - JWT should be preserved (not overwritten)
+	if err := c.Setup(); err != nil {
+		t.Fatalf("Second Setup() failed: %s", err)
+	}
+
+	if c.Jwt != testJwt {
+		t.Errorf("After second Setup(): JWT = %q, want %q", c.Jwt, testJwt)
+	}
+}
